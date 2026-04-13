@@ -1,23 +1,23 @@
 <?php
 session_start();
 require_once 'config.php';
- 
+
 if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'admin') {
     header('Location: index.php?login=true');
     exit();
 }
- 
-// ── Stats ──────────────────────────────────────────────────────
+
+// ── Stats ──
 $totalPatients  = $conn->query("SELECT COUNT(*) as c FROM users WHERE role='patient'")->fetch_assoc()['c'];
 $totalDoctors   = $conn->query("SELECT COUNT(*) as c FROM users WHERE role='doctor'")->fetch_assoc()['c'];
 $totalBookings  = $conn->query("SELECT COUNT(*) as c FROM appointments")->fetch_assoc()['c'];
 $pendingBooks   = $conn->query("SELECT COUNT(*) as c FROM appointments WHERE status='Pending'")->fetch_assoc()['c'];
-$todayBooks     = $conn->query("SELECT COUNT(*) as c FROM appointments WHERE appointment_date = CURDATE()")->fetch_assoc()['c'];
+$todayBooks     = $conn->query("SELECT COUNT(*) as c FROM appointments WHERE DATE(appointment_date)=CURDATE()")->fetch_assoc()['c'];
 $totalRevenue   = $conn->query("SELECT IFNULL(SUM(s.price),0) as r FROM appointments a JOIN services s ON a.service_id=s.service_id WHERE a.status='Completed'")->fetch_assoc()['r'];
 $lowStock       = $conn->query("SELECT COUNT(*) as c FROM products WHERE quantity <= reorder_level AND quantity > 0")->fetch_assoc()['c'];
 $outOfStock     = $conn->query("SELECT COUNT(*) as c FROM products WHERE quantity = 0")->fetch_assoc()['c'];
- 
-// ── Popular Services (bar chart data) ─────────────────────────
+
+// ── Popular Services ──
 $popServices = $conn->query("
     SELECT s.name, COUNT(a.appointment_id) as bookings
     FROM appointments a
@@ -26,68 +26,104 @@ $popServices = $conn->query("
     ORDER BY bookings DESC
     LIMIT 6
 ");
-$svcLabels = []; $svcData = [];
-while ($r = $popServices->fetch_assoc()) {
-    $svcLabels[] = $r['name'];
-    $svcData[]   = $r['bookings'];
+
+$svcLabels = []; 
+$svcData = [];
+if ($popServices) {
+    while ($r = $popServices->fetch_assoc()) {
+        $svcLabels[] = $r['name'];
+        $svcData[]   = (int)$r['bookings'];
+    }
 }
- 
-// ── Bookings over last 7 days (line chart) ─────────────────────
+if (empty($svcLabels)) { $svcLabels=['No Data']; $svcData=[0]; }
+
+// ── Bookings last 7 days ──
 $last7 = $conn->query("
-    SELECT appointment_date, COUNT(*) as cnt
+    SELECT DATE(appointment_date) as appointment_date, COUNT(*) as cnt
     FROM appointments
-    WHERE appointment_date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
-    GROUP BY appointment_date
+    WHERE DATE(appointment_date) >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
+    GROUP BY DATE(appointment_date)
     ORDER BY appointment_date ASC
 ");
-$lineLabels = []; $lineData = [];
-// Fill all 7 days
+
+$lineLabels = []; 
+$lineData = [];
 for ($i = 6; $i >= 0; $i--) {
     $d = date('Y-m-d', strtotime("-{$i} days"));
     $lineLabels[] = date('M d', strtotime($d));
     $lineData[$d] = 0;
 }
-while ($r = $last7->fetch_assoc()) $lineData[$r['appointment_date']] = (int)$r['cnt'];
+if ($last7) {
+    while ($r = $last7->fetch_assoc()) {
+        $lineData[$r['appointment_date']] = (int)$r['cnt'];
+    }
+}
 $lineValues = array_values($lineData);
- 
-// ── Product stock levels ───────────────────────────────────────
+
+// ── Stock ──
 $stockRows = $conn->query("SELECT product_name, quantity, reorder_level FROM products ORDER BY quantity ASC LIMIT 8");
-$stockNames = []; $stockQty = []; $stockReorder = [];
-while ($r = $stockRows->fetch_assoc()) {
-    $stockNames[]   = $r['product_name'];
-    $stockQty[]     = (int)$r['quantity'];
-    $stockReorder[] = (int)$r['reorder_level'];
+
+$stockNames=[]; 
+$stockQty=[]; 
+$stockReorder=[];
+if ($stockRows) {
+    while ($r = $stockRows->fetch_assoc()) {
+        $stockNames[]   = $r['product_name'];
+        $stockQty[]     = (int)$r['quantity'];
+        $stockReorder[] = (int)$r['reorder_level'];
+    }
 }
- 
-// ── Status breakdown (donut) ───────────────────────────────────
+if (empty($stockNames)) { 
+    $stockNames=['No Data']; 
+    $stockQty=[0]; 
+    $stockReorder=[0]; 
+}
+
+// ── Status ──
 $statusQ = $conn->query("SELECT status, COUNT(*) as c FROM appointments GROUP BY status");
-$donutLabels = []; $donutData = []; $donutColors = [];
+
+$donutLabels=[]; 
+$donutData=[]; 
+$donutColors=[];
 $colorMap = ['Pending'=>'#f59e0b','Approved'=>'#80a833','Completed'=>'#3b82f6','Cancelled'=>'#ef4444'];
-while ($r = $statusQ->fetch_assoc()) {
-    $donutLabels[] = $r['status'];
-    $donutData[]   = $r['c'];
-    $donutColors[] = $colorMap[$r['status']] ?? '#9ca3af';
+
+if ($statusQ) {
+    while ($r = $statusQ->fetch_assoc()) {
+        $donutLabels[] = $r['status'];
+        $donutData[]   = (int)$r['c'];
+        $donutColors[] = $colorMap[$r['status']] ?? '#9ca3af';
+    }
 }
- 
-// ── Recent bookings ────────────────────────────────────────────
+if (empty($donutLabels)) { 
+    $donutLabels=['No Data']; 
+    $donutData=[1]; 
+    $donutColors=['#ccc']; 
+}
+
+// ── Recent bookings (FIXED) ──
 $recent = $conn->query("
-    SELECT a.appointment_id, CONCAT(u.firstName,' ',u.lastName) as patient,
-           s.name as service, a.appointment_date, a.appointment_time, a.status
+    SELECT a.appointment_id, 
+           CONCAT(u.firstName,' ',u.lastName) as patient,
+           s.name as service, 
+           a.appointment_date, 
+           a.status
     FROM appointments a
-    JOIN users u    ON a.user_id    = u.user_id
+    JOIN users u ON a.user_id = u.user_id
     JOIN services s ON a.service_id = s.service_id
-    ORDER BY a.appointment_date DESC, a.appointment_time DESC
+    ORDER BY a.appointment_date DESC
     LIMIT 8
 ");
- 
-// ── Near expiry products ───────────────────────────────────────
+// ── Near expiry products ───────────────────────
 $nearExp = $conn->query("
     SELECT p.product_name, l.expiry_date, SUM(l.quantity) as qty
-    FROM inventory_logs l JOIN products p ON p.product_id=l.product_id
-    WHERE l.type='IN' AND l.quantity>0
-    AND l.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 14 DAY)
+    FROM inventory_logs l 
+    JOIN products p ON p.product_id = l.product_id
+    WHERE l.type = 'IN' 
+      AND l.quantity > 0
+      AND l.expiry_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 14 DAY)
     GROUP BY p.product_id, l.expiry_date
-    ORDER BY l.expiry_date ASC LIMIT 5
+    ORDER BY l.expiry_date ASC 
+    LIMIT 5
 ");
 ?>
 <!DOCTYPE html>
@@ -193,20 +229,39 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
  
 /* Cards */
 .card {
-  background: var(--card-bg);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
   padding: 22px 24px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05); 
+  transition: all 0.2s ease;
+}
+
+/* Hover effect */
+.card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
 }
  
 .card-title {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--text);
-  margin-bottom: 18px;
+  color: #111827; /* darker text */
+  margin-bottom: 14px;
+  
   display: flex;
-  align-items: center;
   justify-content: space-between;
+  align-items: center;
+}
+
+.card::before {
+  content: '';
+  display: block;
+  height: 4px;
+  width: 100%;
+  background: linear-gradient(90deg, #80a833, #b5d45a);
+  border-radius: 16px 16px 0 0;
+  margin: -22px -24px 18px -24px;
 }
  
 .card-title a {
@@ -244,12 +299,14 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
   border-bottom: 1px solid var(--border);
 }
 .data-table td {
-  padding: 11px 12px;
-  border-bottom: 1px solid #f0ede8;
-  color: var(--text);
+  padding: 12px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.data-table tr:hover td {
+  background: #f9fafb;
 }
 .data-table tr:last-child td { border-bottom: none; }
-.data-table tr:hover td { background: #fafaf8; }
  
 .badge {
   display: inline-block;
@@ -266,12 +323,11 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
 /* Alerts */
 .alert-list { list-style: none; }
 .alert-list li {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  background: #fafaf8;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid #eee;
 }
 .alert-list li:last-child { border-bottom: none; }
 .alert-dot {
@@ -283,6 +339,12 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
 .alert-dot.orange { background: #f59e0b; }
  
 .empty-state { text-align:center; color:var(--muted); font-size:13px; padding:20px 0; }
+
+canvas {
+  width: 100% !important;
+  height: 260px !important;
+  margin-top: 10px;
+}
  
 @media (max-width:1100px) {
   .stats-grid       { grid-template-columns: repeat(2,1fr); }
@@ -382,21 +444,22 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
           </tr>
         </thead>
         <tbody>
-          <?php while ($row = $recent->fetch_assoc()): ?>
-          <tr>
-            <td><?= $row['appointment_id'] ?></td>
-            <td><?= htmlspecialchars($row['patient']) ?></td>
-            <td><?= htmlspecialchars($row['service']) ?></td>
-            <td><?= $row['appointment_date'] ?></td>
-            <td>
-              <?php
-              $cls = strtolower($row['status']);
-              echo "<span class='badge badge-{$cls}'>{$row['status']}</span>";
-              ?>
-            </td>
-          </tr>
-          <?php endwhile; ?>
-        </tbody>
+<?php if ($recent && $recent->num_rows > 0): ?>
+  <?php while ($row = $recent->fetch_assoc()): ?>
+  <tr>
+    <td><?= $row['appointment_id'] ?></td>
+    <td><?= htmlspecialchars($row['patient']) ?></td>
+    <td><?= htmlspecialchars($row['service']) ?></td>
+    <td><?= $row['appointment_date'] ?></td>
+    <td><?= $row['status'] ?></td>
+  </tr>
+  <?php endwhile; ?>
+<?php else: ?>
+<tr>
+  <td colspan="5" style="text-align:center;">No bookings found</td>
+</tr>
+<?php endif; ?>
+</tbody>
       </table>
     </div>
  
@@ -427,113 +490,65 @@ body { background: var(--bg); font-family: 'DM Sans', sans-serif; color: var(--t
     </div>
   </div>
 </div>
- 
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
 <script>
+document.addEventListener("DOMContentLoaded", function () {
+
 const accent  = '#80a833';
 const accent2 = '#b5d45a';
- 
-Chart.defaults.font.family = "'DM Sans', sans-serif";
-Chart.defaults.color       = '#7a8070';
- 
-// ── Line chart (bookings last 7 days)
+
+// LINE
 new Chart(document.getElementById('lineChart'), {
   type: 'line',
   data: {
-    labels: <?= json_encode($lineLabels) ?>,
+    labels: <?= json_encode($lineLabels ?? []) ?>,
     datasets: [{
-      label: 'Bookings',
-      data: <?= json_encode($lineValues) ?>,
+      data: <?= json_encode($lineValues ?? []) ?>,
       borderColor: accent,
       backgroundColor: 'rgba(128,168,51,0.1)',
-      borderWidth: 2.5,
-      pointBackgroundColor: accent,
-      pointRadius: 4,
-      tension: 0.4,
       fill: true,
+      tension: 0.4
     }]
-  },
-  options: {
-    responsive: true,
-    plugins: { legend: { display: false } },
-    scales: {
-      y: { beginAtZero: true, grid: { color: '#f0ede8' }, ticks: { precision:0 } },
-      x: { grid: { display: false } }
-    }
   }
 });
- 
-// ── Donut chart (status breakdown)
+
+// DONUT
 new Chart(document.getElementById('donutChart'), {
   type: 'doughnut',
   data: {
-    labels: <?= json_encode($donutLabels) ?>,
+    labels: <?= json_encode($donutLabels ?? []) ?>,
     datasets: [{
-      data: <?= json_encode($donutData) ?>,
-      backgroundColor: <?= json_encode($donutColors) ?>,
-      borderWidth: 2,
-      borderColor: '#fff',
-      hoverOffset: 6,
+      data: <?= json_encode($donutData ?? []) ?>,
+      backgroundColor: <?= json_encode($donutColors ?? []) ?>
     }]
-  },
-  options: {
-    cutout: '65%',
-    plugins: {
-      legend: { position: 'bottom', labels: { padding: 16, boxWidth: 12, borderRadius: 4 } }
-    }
   }
 });
- 
-// ── Bar chart (popular services)
+
+// BAR
 new Chart(document.getElementById('barChart'), {
   type: 'bar',
   data: {
-    labels: <?= json_encode($svcLabels) ?>,
+    labels: <?= json_encode($svcLabels ?? []) ?>,
     datasets: [{
-      label: 'Bookings',
-      data: <?= json_encode($svcData) ?>,
-      backgroundColor: <?= json_encode(array_map(fn($i) => $i===0?accent:accent2, range(0, count($svcData)-1))) ?>,
-      borderRadius: 6,
+      data: <?= json_encode($svcData ?? []) ?>,
+      backgroundColor: accent2
     }]
-  },
-  options: {
-    responsive: true,
-    plugins: { legend: { display: false } },
-    scales: {
-      y: { beginAtZero: true, grid: { color: '#f0ede8' }, ticks: { precision:0 } },
-      x: { grid: { display: false }, ticks: { maxRotation:30 } }
-    }
   }
 });
- 
-// ── Horizontal bar chart (stock levels)
+
+// STOCK
 new Chart(document.getElementById('stockChart'), {
   type: 'bar',
   data: {
-    labels: <?= json_encode($stockNames) ?>,
-    datasets: [
-      {
-        label: 'Stock',
-        data: <?= json_encode($stockQty) ?>,
-        backgroundColor: <?= json_encode(array_map(fn($q,$r) => $q==0?'#ef4444':($q<=$r?'#f59e0b':accent), $stockQty, $stockReorder)) ?>,
-        borderRadius: 4,
-      },
-      {
-        label: 'Reorder Level',
-        data: <?= json_encode($stockReorder) ?>,
-        backgroundColor: 'rgba(0,0,0,0.07)',
-        borderRadius: 4,
-      }
-    ]
-  },
-  options: {
-    indexAxis: 'y',
-    responsive: true,
-    plugins: { legend: { position:'bottom', labels:{ boxWidth:12, padding:12 } } },
-    scales: {
-      x: { beginAtZero: true, grid: { color:'#f0ede8' } },
-      y: { grid: { display: false }, ticks: { font:{ size:11 } } }
-    }
+    labels: <?= json_encode($stockNames ?? []) ?>,
+    datasets: [{
+      data: <?= json_encode($stockQty ?? []) ?>,
+      backgroundColor: '#3b82f6'
+    }]
   }
+});
+
 });
 </script>
 </body>
